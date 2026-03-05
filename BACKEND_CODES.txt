@@ -1,0 +1,1470 @@
+================================================================================
+PROJECT BLACKBOOK - BACKEND CODE (Node.js / Express / MongoDB)
+Movie Recommendation App
+================================================================================
+
+--------------------------------------------------------------------------------
+FILE: server.js
+--------------------------------------------------------------------------------
+
+const express = require('express');
+const cors = require('cors');
+const mongoose = require('mongoose');
+const path = require('path');
+// Ensure local `.env` values take precedence over any OS-level env vars (e.g. PORT)
+require('dotenv').config({ override: true });
+
+// Log minimal config (avoid printing secrets)
+console.log('Config:', {
+  NODE_ENV: process.env.NODE_ENV,
+  PORT: process.env.PORT,
+  MONGO_URI_configured: Boolean(process.env.MONGO_URI),
+  TMDB_API_KEY_configured: Boolean(process.env.TMDB_API_KEY)
+});
+
+// Initialize Express app
+const app = express();
+
+// Middleware
+app.use(express.json());
+app.use(cors());
+
+// Define routes
+app.use('/api/users', require('./routes/api/users'));
+app.use('/api/auth', require('./routes/api/auth'));
+app.use('/api/movies', require('./routes/api/movies'));
+app.use('/api/recommendations', require('./routes/api/recommendations'));
+
+// Admin routes
+app.use('/api/admin/auth', require('./routes/admin/auth'));
+app.use('/api/admin/dashboard', require('./routes/admin/dashboard'));
+app.use('/api/admin/users', require('./routes/admin/users'));
+
+// Connect to MongoDB
+const connectDB = async () => {
+  try {
+    await mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/movieapp');
+    console.log('MongoDB Connected...');
+  } catch (err) {
+    console.error('MongoDB connection error:', err.message);
+    console.log('⚠️  MongoDB not available - App will run with limited functionality');
+    console.log('📝 User registration/login will not work without database');
+    console.log('🎬 Movie browsing and search will work with mock data');
+    console.log('💡 To enable full features, set up MongoDB Atlas (see setup-mongodb-atlas.md)');
+    // Don't exit process, let the app run without database for now
+    console.log('✅ Continuing without database connection...');
+  }
+};
+
+// Call the connectDB function
+connectDB();
+
+// Serve static assets in production
+if (process.env.NODE_ENV === 'production') {
+  // Set static folder
+  app.use(express.static('client/build'));
+
+  app.get('*', (req, res) => {
+    res.sendFile(path.resolve(__dirname, 'client', 'build', 'index.html'));
+  });
+}
+
+// Define PORT (default matches `client/package.json` proxy)
+const PORT = Number(process.env.PORT) || 5008;
+
+// Start server
+app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+
+
+--------------------------------------------------------------------------------
+FILE: setup-admin.js
+--------------------------------------------------------------------------------
+
+const mongoose = require('mongoose');
+const Admin = require('./models/admin/Admin');
+require('dotenv').config();
+
+const setupAdmin = async () => {
+  try {
+    // Connect to MongoDB
+    await mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/movieapp');
+    console.log('Connected to MongoDB');
+
+    // Check if admin already exists
+    const existingAdmin = await Admin.findOne({ email: 'admin@example.com' });
+    
+    if (existingAdmin) {
+      console.log('Admin user already exists');
+      process.exit(0);
+    }
+
+    // Create default admin user
+    const admin = new Admin({
+      name: 'Administrator',
+      email: 'admin@example.com',
+      password: 'admin123', // Change this after first login
+      role: 'super_admin',
+      permissions: {
+        manage_users: true,
+        view_analytics: true,
+        manage_movies: true,
+        manage_platform: true
+      }
+    });
+
+    await admin.save();
+    console.log('Admin user created successfully!');
+    console.log('Email: admin@example.com');
+    console.log('Password: admin123');
+    console.log('Please change the password after first login.');
+
+    process.exit(0);
+  } catch (err) {
+    console.error('Error setting up admin:', err.message);
+    process.exit(1);
+  }
+};
+
+setupAdmin();
+
+
+--------------------------------------------------------------------------------
+FILE: routes/api/auth.js
+--------------------------------------------------------------------------------
+
+const express = require('express');
+const router = express.Router();
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { check, validationResult } = require('express-validator');
+const auth = require('../../middleware/auth');
+
+const User = require('../../models/User');
+
+// @route   GET api/auth
+// @desc    Get authenticated user
+// @access  Private
+router.get('/', auth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id).select('-password');
+    res.json(user);
+  } catch (err) {
+    console.error('Auth error:', err.message);
+    res.status(500).json({ msg: 'Database connection error. Please check your MongoDB setup.' });
+  }
+});
+
+// @route   POST api/auth
+// @desc    Authenticate user & get token
+// @access  Public
+router.post(
+  '/',
+  [
+    check('email', 'Please include a valid email').isEmail(),
+    check('password', 'Password is required').exists()
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { email, password } = req.body;
+
+    try {
+      // Check if user exists
+      let user = await User.findOne({ email });
+
+      if (!user) {
+        return res
+          .status(400)
+          .json({ errors: [{ msg: 'Invalid Credentials' }] });
+      }
+
+      // Check if password matches
+      const isMatch = await bcrypt.compare(password, user.password);
+
+      if (!isMatch) {
+        return res
+          .status(400)
+          .json({ errors: [{ msg: 'Invalid Credentials' }] });
+      }
+
+      // Return jsonwebtoken
+      const payload = {
+        user: {
+          id: user.id
+        }
+      };
+
+      jwt.sign(
+        payload,
+        process.env.JWT_SECRET,
+        { expiresIn: '5 days' },
+        (err, token) => {
+          if (err) throw err;
+          res.json({ token });
+        }
+      );
+    } catch (err) {
+      console.error('Login error:', err.message);
+      res.status(500).json({ msg: 'Database connection error. Please check your MongoDB setup.' });
+    }
+  }
+);
+
+module.exports = router;
+
+
+--------------------------------------------------------------------------------
+FILE: routes/api/users.js
+--------------------------------------------------------------------------------
+
+const express = require('express');
+const router = express.Router();
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { check, validationResult } = require('express-validator');
+const auth = require('../../middleware/auth');
+
+const User = require('../../models/User');
+
+// @route   POST api/users
+// @desc    Register user
+// @access  Public
+router.post(
+  '/',
+  [
+    check('name', 'Name is required').not().isEmpty(),
+    check('email', 'Please include a valid email').isEmail(),
+    check(
+      'password',
+      'Please enter a password with 6 or more characters'
+    ).isLength({ min: 6 })
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { name, email, password } = req.body;
+
+    try {
+      // Check if user exists
+      let user = await User.findOne({ email });
+
+      if (user) {
+        return res
+          .status(400)
+          .json({ errors: [{ msg: 'User already exists' }] });
+      }
+
+      // Create new user
+      user = new User({
+        name,
+        email,
+        password
+      });
+
+      // Encrypt password
+      const salt = await bcrypt.genSalt(10);
+      user.password = await bcrypt.hash(password, salt);
+
+      // Save user to database
+      await user.save();
+
+      // Return jsonwebtoken
+      const payload = {
+        user: {
+          id: user.id
+        }
+      };
+
+      jwt.sign(
+        payload,
+        process.env.JWT_SECRET,
+        { expiresIn: '5 days' },
+        (err, token) => {
+          if (err) throw err;
+          res.json({ token });
+        }
+      );
+    } catch (err) {
+      console.error('Registration error:', err.message);
+      res.status(500).json({ msg: 'Database connection error. Please check your MongoDB setup.' });
+    }
+  }
+);
+
+// @route   PUT api/users/favorites/:id
+// @desc    Add movie to favorites
+// @access  Private
+router.put('/favorites/:id', auth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id);
+    
+    // Check if movie is already in favorites
+    if (user.favorites.includes(req.params.id)) {
+      return res.status(400).json({ msg: 'Movie already in favorites' });
+    }
+    
+    user.favorites.push(req.params.id);
+    await user.save();
+    
+    res.json(user.favorites);
+  } catch (err) {
+    console.error('Add to favorites error:', err.message);
+    res.status(500).json({ msg: 'Server Error' });
+  }
+});
+
+// @route   DELETE api/users/favorites/:id
+// @desc    Remove movie from favorites
+// @access  Private
+router.delete('/favorites/:id', auth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id);
+    
+    // Remove movie from favorites
+    user.favorites = user.favorites.filter(
+      (movieId) => movieId !== req.params.id
+    );
+    
+    await user.save();
+    
+    res.json(user.favorites);
+  } catch (err) {
+    console.error('Remove from favorites error:', err.message);
+    res.status(500).json({ msg: 'Server Error' });
+  }
+});
+
+// @route   PUT api/users/watchlist/:id
+// @desc    Add movie to watchlist
+// @access  Private
+router.put('/watchlist/:id', auth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id);
+    
+    // Check if movie is already in watchlist
+    if (user.watchlist.includes(req.params.id)) {
+      return res.status(400).json({ msg: 'Movie already in watchlist' });
+    }
+    
+    user.watchlist.push(req.params.id);
+    await user.save();
+    
+    res.json(user.watchlist);
+  } catch (err) {
+    console.error('Add to watchlist error:', err.message);
+    res.status(500).json({ msg: 'Server Error' });
+  }
+});
+
+// @route   DELETE api/users/watchlist/:id
+// @desc    Remove movie from watchlist
+// @access  Private
+router.delete('/watchlist/:id', auth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id);
+    
+    // Remove movie from watchlist
+    user.watchlist = user.watchlist.filter(
+      (movieId) => movieId !== req.params.id
+    );
+    
+    await user.save();
+    
+    res.json(user.watchlist);
+  } catch (err) {
+    console.error('Remove from watchlist error:', err.message);
+    res.status(500).json({ msg: 'Server Error' });
+  }
+});
+
+// @route   POST api/users/ratings/:id
+// @desc    Rate a movie
+// @access  Private
+router.post(
+  '/ratings/:id',
+  [
+    auth,
+    check('rating', 'Rating must be between 1 and 10').isInt({ min: 1, max: 10 })
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    try {
+      const user = await User.findById(req.user.id);
+      
+      // Check if user has already rated this movie
+      const ratingIndex = user.ratings.findIndex(
+        (item) => item.movie === req.params.id
+      );
+      
+      if (ratingIndex > -1) {
+        // Update existing rating
+        user.ratings[ratingIndex].rating = req.body.rating;
+        user.ratings[ratingIndex].date = Date.now();
+      } else {
+        // Add new rating
+        user.ratings.push({
+          movie: req.params.id,
+          rating: req.body.rating
+        });
+      }
+      
+      await user.save();
+      
+      // Return success response with updated ratings
+      res.json({ success: true, ratings: user.ratings });
+    } catch (err) {
+      console.error('Rate movie error:', err.message);
+      res.status(500).json({ msg: 'Server Error' });
+    }
+  }
+);
+
+module.exports = router;
+
+
+--------------------------------------------------------------------------------
+FILE: routes/api/recommendations.js
+--------------------------------------------------------------------------------
+
+const express = require('express');
+const router = express.Router();
+const axios = require('axios');
+const auth = require('../../middleware/auth');
+
+const User = require('../../models/User');
+const Movie = require('../../models/Movie');
+
+// TMDB API configuration
+const TMDB_API_KEY = process.env.TMDB_API_KEY;
+const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
+
+// @route   GET api/recommendations
+// @desc    Get personalized movie recommendations for logged in user
+// @access  Private
+router.get('/', auth, async (req, res) => {
+  try {
+    // Get user data with populated movie information
+    const user = await User.findById(req.user.id)
+      .select('-password')
+      .populate('favorites')
+      .populate('watchlist')
+      .populate('ratings.movie');
+    
+    if (!user) {
+      return res.status(404).json({ msg: 'User not found' });
+    }
+    
+    // Mock movies for recommendations
+    const mockMovies = [
+      {
+        id: 1,
+        title: "The Shawshank Redemption",
+        overview: "Two imprisoned men bond over a number of years, finding solace and eventual redemption through acts of common decency.",
+        poster_path: "/q6y0Go1tsGEsmtFryDOJo3dEmqu.jpg",
+        vote_average: 9.3,
+        genres: ["Drama", "Crime"]
+      },
+      {
+        id: 2,
+        title: "The Godfather",
+        overview: "The aging patriarch of an organized crime dynasty transfers control of his clandestine empire to his reluctant son.",
+        poster_path: "/3bhkrj58Vtu7enYsRolD1fZdja1.jpg",
+        vote_average: 9.2,
+        genres: ["Drama", "Crime"]
+      },
+      {
+        id: 3,
+        title: "The Dark Knight",
+        overview: "When the menace known as the Joker wreaks havoc and chaos on the people of Gotham, Batman must accept one of the greatest psychological and physical tests of his ability to fight injustice.",
+        poster_path: "/qJ2tW6WMUDux911r6m7haRef0WH.jpg",
+        vote_average: 9.0,
+        genres: ["Action", "Crime", "Drama"]
+      },
+      {
+        id: 4,
+        title: "Pulp Fiction",
+        overview: "The lives of two mob hitmen, a boxer, a gangster and his wife, and a pair of diner bandits intertwine in four tales of violence and redemption.",
+        poster_path: "/d5iIlFn5s0ImszYzBPb8JPIfbXD.jpg",
+        vote_average: 8.9,
+        genres: ["Crime", "Drama"]
+      },
+      {
+        id: 5,
+        title: "Fight Club",
+        overview: "An insomniac office worker and a devil-may-care soapmaker form an underground fight club that evolves into something much, much more.",
+        poster_path: "/pB8BM7pdSp6B6Ih7QZ4DrQ3PmJK.jpg",
+        vote_average: 8.8,
+        genres: ["Drama"]
+      }
+    ];
+    
+    // If user has no ratings, favorites or watchlist, return popular movies
+    if (user.ratings.length === 0 && user.favorites.length === 0 && user.watchlist.length === 0) {
+      try {
+        if (!TMDB_API_KEY || TMDB_API_KEY === 'your_tmdb_api_key_here') {
+          return res.json({
+            type: 'popular',
+            message: 'Based on popular movies',
+            movies: mockMovies
+          });
+        }
+        
+        const response = await axios.get(
+          `${TMDB_BASE_URL}/movie/popular?api_key=${TMDB_API_KEY}`
+        );
+        
+        return res.json({
+          type: 'popular',
+          message: 'Based on popular movies',
+          movies: response.data.results || []
+        });
+      } catch (apiError) {
+        console.error('TMDB API error:', apiError.message);
+        return res.json({
+          type: 'popular',
+          message: 'Based on popular movies',
+          movies: mockMovies
+        });
+      }
+    }
+    
+    // Get user's favorite genres based on ratings and favorites
+    const genreCounts = {};
+    
+    // Count genres from rated movies
+    for (const ratingItem of user.ratings) {
+      if (ratingItem.movie && ratingItem.movie.genres) {
+        for (const genre of ratingItem.movie.genres) {
+          genreCounts[genre] = (genreCounts[genre] || 0) + ratingItem.rating / 2; // Weight by rating
+        }
+      }
+    }
+    
+    // Count genres from favorites
+    for (const movie of user.favorites) {
+      if (movie && movie.genres) {
+        for (const genre of movie.genres) {
+          genreCounts[genre] = (genreCounts[genre] || 0) + 3; // Higher weight for favorites
+        }
+      }
+    }
+    
+    // Count genres from watchlist
+    for (const movie of user.watchlist) {
+      if (movie && movie.genres) {
+        for (const genre of movie.genres) {
+          genreCounts[genre] = (genreCounts[genre] || 0) + 1; // Lower weight for watchlist
+        }
+      }
+    }
+    
+    // Sort genres by count
+    const sortedGenres = Object.entries(genreCounts)
+      .sort((a, b) => b[1] - a[1])
+      .map(entry => entry[0]);
+    
+    // Get genre IDs from TMDB API
+    const genresResponse = await axios.get(
+      `${TMDB_BASE_URL}/genre/movie/list?api_key=${TMDB_API_KEY}`
+    );
+    
+    const genreMap = {};
+    genresResponse.data.genres.forEach(genre => {
+      genreMap[genre.name] = genre.id;
+    });
+    
+    // Get top 3 genres
+    const topGenres = sortedGenres.slice(0, 3);
+    
+    // Get movies based on top genres
+    const topGenreIds = topGenres
+      .map(genre => genreMap[genre])
+      .filter(id => id) // Filter out undefined
+      .join('|');
+    
+    if (!topGenreIds) {
+      // Fallback to popular movies if no valid genre IDs
+      const response = await axios.get(
+        `${TMDB_BASE_URL}/movie/popular?api_key=${TMDB_API_KEY}`
+      );
+      
+      return res.json({
+        type: 'popular',
+        message: 'Based on popular movies',
+        movies: response.data.results
+      });
+    }
+    
+    // Get recommendations based on genres
+    const recommendationsResponse = await axios.get(
+      `${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&with_genres=${topGenreIds}&sort_by=popularity.desc`
+    );
+    
+    // Filter out movies that are already in favorites or watchlist
+    const userMovieIds = new Set([
+      ...user.favorites.map(m => m.tmdbId),
+      ...user.watchlist.map(m => m.tmdbId),
+      ...user.ratings.map(r => r.movie?.tmdbId)
+    ].filter(id => id)); // Filter out undefined
+    
+    const filteredRecommendations = recommendationsResponse.data.results.filter(
+      movie => !userMovieIds.has(movie.id)
+    );
+    
+    res.json({
+      type: 'personalized',
+      message: `Based on your interest in ${topGenres.join(', ')}`,
+      movies: filteredRecommendations
+    });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   GET api/recommendations/similar/:id
+// @desc    Get similar movies to a specific movie
+// @access  Public
+router.get('/similar/:id', async (req, res) => {
+  try {
+    const response = await axios.get(
+      `${TMDB_BASE_URL}/movie/${req.params.id}/similar?api_key=${TMDB_API_KEY}`
+    );
+    
+    res.json(response.data.results);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   GET api/recommendations/because-you-watched/:id
+// @desc    Get recommendations based on a movie the user watched
+// @access  Public
+router.get('/because-you-watched/:id', async (req, res) => {
+  try {
+    // Get movie details first
+    const movieResponse = await axios.get(
+      `${TMDB_BASE_URL}/movie/${req.params.id}?api_key=${TMDB_API_KEY}`
+    );
+    
+    // Get recommendations
+    const recommendationsResponse = await axios.get(
+      `${TMDB_BASE_URL}/movie/${req.params.id}/recommendations?api_key=${TMDB_API_KEY}`
+    );
+    
+    res.json({
+      movie: movieResponse.data,
+      recommendations: recommendationsResponse.data.results
+    });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+module.exports = router;
+
+
+--------------------------------------------------------------------------------
+FILE: routes/api/movies.js
+--------------------------------------------------------------------------------
+[NOTE: This file is 1600+ lines. It defines:
+- GET /popular, /trending, /top_rated, /upcoming, /discover
+- GET /search, /genres/all, /genre/:id
+- GET /:id (movie details)
+Uses TMDB API, caching, mock data fallback.
+Full source: Faiz-movie-main/routes/api/movies.js ]
+
+
+--------------------------------------------------------------------------------
+FILE: routes/admin/auth.js
+--------------------------------------------------------------------------------
+
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const { check, validationResult } = require('express-validator');
+const Admin = require('../../models/admin/Admin');
+const router = express.Router();
+
+// Mock admin for development when database is not available
+const mockAdmin = {
+  id: 'mock_admin_id',
+  name: 'Mock Administrator',
+  email: 'admin@example.com',
+  role: 'super_admin',
+  comparePassword: async function(password) {
+    // For development, accept 'admin123' as password
+    return password === 'admin123';
+  }
+};
+
+// @route   POST api/admin/auth
+// @desc    Authenticate admin & get token
+// @access  Public
+router.post(
+  '/login',
+  [
+    check('email', 'Please include a valid email').isEmail(),
+    check('password', 'Password is required').exists()
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { email, password } = req.body;
+
+    try {
+      let admin;
+      let isUsingMock = false;
+      
+      try {
+        // Try to find admin in database
+        admin = await Admin.findOne({ email });
+        if (!admin) {
+          return res.status(400).json({ errors: [{ msg: 'Invalid Credentials' }] });
+        }
+      } catch (dbErr) {
+        // If database is not available, use mock admin for development
+        if (email === mockAdmin.email) {
+          admin = mockAdmin;
+          isUsingMock = true;
+        } else {
+          return res.status(400).json({ errors: [{ msg: 'Invalid Credentials' }] });
+        }
+      }
+
+      const isMatch = await admin.comparePassword(password);
+
+      if (!isMatch) {
+        return res.status(400).json({ errors: [{ msg: 'Invalid Credentials' }] });
+      }
+
+      // Skip updating last login if using mock admin
+      if (!isUsingMock) {
+        admin.lastLogin = Date.now();
+        await admin.save();
+      }
+
+      // Return jsonwebtoken
+      const payload = {
+        admin: {
+          id: admin.id,
+          role: admin.role
+        }
+      };
+
+      jwt.sign(
+        payload,
+        process.env.JWT_SECRET,
+        { expiresIn: '5 days' },
+        (err, token) => {
+          if (err) throw err;
+          res.json({ 
+            token, 
+            admin: { 
+              id: admin.id, 
+              name: admin.name, 
+              email: admin.email, 
+              role: admin.role 
+            } 
+          });
+        }
+      );
+    } catch (err) {
+      console.error(err.message);
+      res.status(500).send('Server error');
+    }
+  }
+);
+
+// @route   POST api/admin/auth/register
+// @desc    Register admin (only super_admin can do this)
+// @access  Private
+router.post(
+  '/register',
+  [
+    check('name', 'Name is required').notEmpty(),
+    check('email', 'Please include a valid email').isEmail(),
+    check('password', 'Please enter a password with 6 or more characters').isLength({ min: 6 })
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { name, email, password, role } = req.body;
+
+    try {
+      let admin = await Admin.findOne({ email });
+
+      if (admin) {
+        return res.status(400).json({ errors: [{ msg: 'Admin already exists' }] });
+      }
+
+      admin = new Admin({
+        name,
+        email,
+        password,
+        role: role || 'admin'
+      });
+
+      await admin.save();
+
+      // Return jsonwebtoken
+      const payload = {
+        admin: {
+          id: admin.id,
+          role: admin.role
+        }
+      };
+
+      jwt.sign(
+        payload,
+        process.env.JWT_SECRET,
+        { expiresIn: '5 days' },
+        (err, token) => {
+          if (err) throw err;
+          res.json({ token, admin: { id: admin.id, name: admin.name, email: admin.email, role: admin.role } });
+        }
+      );
+    } catch (err) {
+      console.error(err.message);
+      res.status(500).send('Server error');
+    }
+  }
+);
+
+// @route   GET api/admin/auth
+// @desc    Get admin by token
+// @access  Private
+router.get('/', async (req, res) => {
+  try {
+    // Check if this is a mock admin token
+    if (req.admin.id === 'mock_admin_id') {
+      // Return mock admin data
+      res.json(mockAdmin);
+    } else {
+      const admin = await Admin.findById(req.admin.id).select('-password');
+      res.json(admin);
+    }
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+module.exports = router;
+
+
+--------------------------------------------------------------------------------
+FILE: routes/admin/dashboard.js
+--------------------------------------------------------------------------------
+
+const express = require('express');
+const router = express.Router();
+const { adminAuth, adminPermission } = require('../../middleware/admin/auth');
+const User = require('../../models/User');
+const Movie = require('../../models/Movie');
+const Analytics = require('../../models/admin/Analytics');
+
+// Mock data for development when database is not available
+const mockStats = {
+  totalUsers: 150,
+  totalMovies: 1200,
+  totalFavorites: 420,
+  totalWatchlist: 280,
+  totalRatings: 350,
+  activeUsers: 45
+};
+
+// @route   GET api/admin/dashboard/stats
+// @desc    Get platform statistics
+// @access  Private - admin
+router.get('/stats', adminAuth, async (req, res) => {
+  try {
+    try {
+      const [
+        totalUsers,
+        totalMovies,
+        totalFavorites,
+        totalWatchlist,
+        totalRatings
+      ] = await Promise.all([
+        User.countDocuments(),
+        Movie.countDocuments(),
+        User.aggregate([
+          { $project: { favoritesCount: { $size: "$favorites" } } },
+          { $group: { _id: null, total: { $sum: "$favoritesCount" } } }
+        ]),
+        User.aggregate([
+          { $project: { watchlistCount: { $size: "$watchlist" } } },
+          { $group: { _id: null, total: { $sum: "$watchlistCount" } } }
+        ]),
+        User.aggregate([
+          { $unwind: "$ratings" },
+          { $count: "totalRatings" }
+        ])
+      ]);
+
+      const stats = {
+        totalUsers: totalUsers,
+        totalMovies: totalMovies,
+        totalFavorites: totalFavorites.length > 0 ? totalFavorites[0].total : 0,
+        totalWatchlist: totalWatchlist.length > 0 ? totalWatchlist[0].total : 0,
+        totalRatings: totalRatings ? totalRatings[0].totalRatings : 0,
+        activeUsers: await User.countDocuments({ lastLogin: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } })
+      };
+
+      res.json(stats);
+    } catch (dbErr) {
+      console.log('Using mock stats due to database error:', dbErr.message);
+      res.json(mockStats);
+    }
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   GET api/admin/dashboard/analytics
+// @access  Private - admin
+router.get('/analytics', adminAuth, async (req, res) => {
+  try {
+    try {
+      const analytics = await Analytics.find().sort({ date: -1 }).limit(30);
+      const trends = {
+        userGrowth: [],
+        movieGrowth: [],
+        activity: []
+      };
+
+      const userRegistrations = await User.aggregate([
+        {
+          $group: {
+            _id: {
+              date: { $dateToString: { format: "%Y-%m-%d", date: "$date" } }
+            },
+            count: { $sum: 1 }
+          }
+        },
+        { $sort: { "_id.date": 1 } }
+      ]);
+
+      const recentUsers = await User.find()
+        .sort({ date: -1 })
+        .limit(10)
+        .select('name email date');
+
+      const popularMovies = await User.aggregate([
+        { $unwind: "$favorites" },
+        { $group: { _id: "$favorites", count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 10 }
+      ]);
+
+      res.json({
+        analytics,
+        trends: {
+          ...trends,
+          userRegistrations,
+          recentUsers,
+          popularMovies
+        }
+      });
+    } catch (dbErr) {
+      console.log('Using mock analytics due to database error:', dbErr.message);
+      const mockAnalytics = {
+        analytics: [],
+        trends: {
+          userRegistrations: [],
+          recentUsers: [
+            { name: 'Test User 1', email: 'test1@example.com', date: new Date() },
+            { name: 'Test User 2', email: 'test2@example.com', date: new Date() }
+          ],
+          popularMovies: [
+            { _id: 'tt0111161', count: 5 },
+            { _id: 'tt0068646', count: 4 },
+            { _id: 'tt0468569', count: 3 }
+          ]
+        }
+      };
+      res.json(mockAnalytics);
+    }
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+module.exports = router;
+
+
+--------------------------------------------------------------------------------
+FILE: routes/admin/users.js
+--------------------------------------------------------------------------------
+
+const express = require('express');
+const router = express.Router();
+const { adminAuth } = require('../../middleware/admin/auth');
+const User = require('../../models/User');
+
+// Mock users for development when database is not available
+const mockUsers = [
+  { _id: '1', name: 'John Doe', email: 'john@example.com', date: new Date(), isActive: true },
+  { _id: '2', name: 'Jane Smith', email: 'jane@example.com', date: new Date(), isActive: true }
+];
+
+// @route   GET api/admin/users
+router.get('/', adminAuth, async (req, res) => {
+  try {
+    try {
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+      const skip = (page - 1) * limit;
+
+      const users = await User.find()
+        .select('-password')
+        .sort({ date: -1 })
+        .skip(skip)
+        .limit(limit);
+
+      const total = await User.countDocuments();
+
+      res.json({ users, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+    } catch (dbErr) {
+      console.log('Using mock users due to database error:', dbErr.message);
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+      const skip = (page - 1) * limit;
+      const paginatedUsers = mockUsers.slice(skip, skip + limit);
+      res.json({
+        users: paginatedUsers,
+        pagination: { page, limit, total: mockUsers.length, pages: Math.ceil(mockUsers.length / limit) }
+      });
+    }
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   GET api/admin/users/:id
+router.get('/:id', adminAuth, async (req, res) => {
+  try {
+    try {
+      const user = await User.findById(req.params.id).select('-password');
+      if (!user) return res.status(404).json({ msg: 'User not found' });
+      res.json(user);
+    } catch (dbErr) {
+      const user = mockUsers.find(u => u._id === req.params.id);
+      if (!user) return res.status(404).json({ msg: 'User not found' });
+      res.json(user);
+    }
+  } catch (err) {
+    console.error(err.message);
+    if (err.kind === 'ObjectId') return res.status(404).json({ msg: 'User not found' });
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   PUT api/admin/users/:id
+router.put('/:id', adminAuth, async (req, res) => {
+  try {
+    try {
+      const { name, email, isActive } = req.body;
+      const userFields = {};
+      if (name) userFields.name = name;
+      if (email) userFields.email = email;
+      if (typeof isActive !== 'undefined') userFields.isActive = isActive;
+
+      const user = await User.findByIdAndUpdate(
+        req.params.id,
+        { $set: userFields },
+        { new: true }
+      ).select('-password');
+
+      if (!user) return res.status(404).json({ msg: 'User not found' });
+      res.json(user);
+    } catch (dbErr) {
+      return res.status(500).json({ msg: 'Database not available - cannot update user' });
+    }
+  } catch (err) {
+    console.error(err.message);
+    if (err.kind === 'ObjectId') return res.status(404).json({ msg: 'User not found' });
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   DELETE api/admin/users/:id
+router.delete('/:id', adminAuth, async (req, res) => {
+  try {
+    try {
+      const user = await User.findById(req.params.id);
+      if (!user) return res.status(404).json({ msg: 'User not found' });
+      await User.findByIdAndRemove(req.params.id);
+      res.json({ msg: 'User removed' });
+    } catch (dbErr) {
+      return res.status(500).json({ msg: 'Database not available - cannot delete user' });
+    }
+  } catch (err) {
+    console.error(err.message);
+    if (err.kind === 'ObjectId') return res.status(404).json({ msg: 'User not found' });
+    res.status(500).send('Server Error');
+  }
+});
+
+// @route   GET api/admin/users/search/:query
+router.get('/search/:query', adminAuth, async (req, res) => {
+  try {
+    try {
+      const searchRegex = new RegExp(req.params.query, 'i');
+      const users = await User.find({
+        $or: [
+          { name: { $regex: searchRegex } },
+          { email: { $regex: searchRegex } }
+        ]
+      }).select('-password');
+      res.json(users);
+    } catch (dbErr) {
+      const searchQuery = req.params.query.toLowerCase();
+      const filteredUsers = mockUsers.filter(user =>
+        user.name.toLowerCase().includes(searchQuery) ||
+        user.email.toLowerCase().includes(searchQuery)
+      );
+      res.json(filteredUsers);
+    }
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server Error');
+  }
+});
+
+module.exports = router;
+
+
+--------------------------------------------------------------------------------
+FILE: models/User.js
+--------------------------------------------------------------------------------
+
+const mongoose = require('mongoose');
+
+const UserSchema = new mongoose.Schema({
+  name: {
+    type: String,
+    required: true
+  },
+  email: {
+    type: String,
+    required: true,
+    unique: true
+  },
+  password: {
+    type: String,
+    required: true
+  },
+  avatar: {
+    type: String
+  },
+  favorites: [{
+    type: String // Store TMDB movie IDs as strings
+  }],
+  watchlist: [{
+    type: String // Store TMDB movie IDs as strings
+  }],
+  ratings: [
+    {
+      movie: {
+        type: String // Store TMDB movie IDs as strings
+      },
+      rating: {
+        type: Number,
+        min: 1,
+        max: 10
+      },
+      date: {
+        type: Date,
+        default: Date.now
+      }
+    }
+  ],
+  date: {
+    type: Date,
+    default: Date.now
+  }
+});
+
+module.exports = mongoose.model('User', UserSchema);
+
+
+--------------------------------------------------------------------------------
+FILE: models/Movie.js
+--------------------------------------------------------------------------------
+
+const mongoose = require('mongoose');
+
+const MovieSchema = new mongoose.Schema({
+  tmdbId: {
+    type: Number,
+    required: true,
+    unique: true
+  },
+  title: {
+    type: String,
+    required: true
+  },
+  overview: {
+    type: String,
+    required: true
+  },
+  poster_path: {
+    type: String
+  },
+  backdrop_path: {
+    type: String
+  },
+  release_date: {
+    type: Date
+  },
+  genres: [{
+    type: String
+  }],
+  runtime: {
+    type: Number
+  },
+  vote_average: {
+    type: Number
+  },
+  vote_count: {
+    type: Number
+  },
+  popularity: {
+    type: Number
+  },
+  director: {
+    type: String
+  },
+  cast: [{
+    id: Number,
+    name: String,
+    character: String,
+    profile_path: String
+  }],
+  date_added: {
+    type: Date,
+    default: Date.now
+  }
+});
+
+MovieSchema.index({ title: 'text', overview: 'text' });
+
+module.exports = mongoose.model('Movie', MovieSchema);
+
+
+--------------------------------------------------------------------------------
+FILE: models/admin/Admin.js
+--------------------------------------------------------------------------------
+
+const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
+
+const AdminSchema = new mongoose.Schema({
+  name: {
+    type: String,
+    required: true
+  },
+  email: {
+    type: String,
+    required: true,
+    unique: true
+  },
+  password: {
+    type: String,
+    required: true
+  },
+  role: {
+    type: String,
+    enum: ['admin', 'super_admin'],
+    default: 'admin'
+  },
+  permissions: {
+    type: Map,
+    of: Boolean,
+    default: {
+      manage_users: true,
+      view_analytics: true,
+      manage_movies: false,
+      manage_platform: false
+    }
+  },
+  lastLogin: {
+    type: Date,
+    default: Date.now
+  },
+  isActive: {
+    type: Boolean,
+    default: true
+  }
+});
+
+// Hash password before saving
+AdminSchema.pre('save', async function(next) {
+  if (!this.isModified('password')) return next();
+  
+  const salt = await bcrypt.genSalt(10);
+  this.password = await bcrypt.hash(this.password, salt);
+  next();
+});
+
+// Compare password method
+AdminSchema.methods.comparePassword = async function(password) {
+  return await bcrypt.compare(password, this.password);
+};
+
+module.exports = mongoose.model('Admin', AdminSchema);
+
+
+--------------------------------------------------------------------------------
+FILE: models/admin/Analytics.js
+--------------------------------------------------------------------------------
+
+const mongoose = require('mongoose');
+
+const AnalyticsSchema = new mongoose.Schema({
+  date: {
+    type: Date,
+    default: Date.now,
+    index: true
+  },
+  metrics: {
+    totalUsers: { type: Number, default: 0 },
+    activeUsers: { type: Number, default: 0 },
+    totalMovies: { type: Number, default: 0 },
+    totalFavorites: { type: Number, default: 0 },
+    totalWatchlistItems: { type: Number, default: 0 },
+    totalRatings: { type: Number, default: 0 },
+    dailyViews: { type: Number, default: 0 },
+    dailySearches: { type: Number, default: 0 },
+    popularGenres: { type: Map, of: Number, default: {} },
+    peakHours: { type: Map, of: Number, default: {} }
+  }
+});
+
+module.exports = mongoose.model('Analytics', AnalyticsSchema);
+
+
+--------------------------------------------------------------------------------
+FILE: middleware/auth.js
+--------------------------------------------------------------------------------
+
+const jwt = require('jsonwebtoken');
+
+module.exports = function (req, res, next) {
+  // Get token from header
+  const token = req.header('x-auth-token');
+
+  // Check if no token
+  if (!token) {
+    return res.status(401).json({ msg: 'No token, authorization denied' });
+  }
+
+  // Verify token
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    req.user = decoded.user;
+    next();
+  } catch (err) {
+    res.status(401).json({ msg: 'Token is not valid' });
+  }
+};
+
+
+--------------------------------------------------------------------------------
+FILE: middleware/admin/auth.js
+--------------------------------------------------------------------------------
+
+const jwt = require('jsonwebtoken');
+
+// Protect routes
+const adminAuth = (req, res, next) => {
+  const token = req.header('x-auth-token');
+
+  if (!token) {
+    return res.status(401).json({ msg: 'No token, authorization denied' });
+  }
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    // Handle mock admin
+    if (decoded.admin && decoded.admin.id === 'mock_admin_id') {
+      req.admin = {
+        id: 'mock_admin_id',
+        role: 'super_admin'
+      };
+      return next();
+    }
+
+    req.admin = decoded.admin;
+    next();
+  } catch (err) {
+    res.status(401).json({ msg: 'Token is not valid' });
+  }
+};
+
+// Check admin role
+const adminRole = (roles = []) => {
+  return (req, res, next) => {
+    if (!roles.includes(req.admin.role)) {
+      return res.status(403).json({ msg: 'Access denied: Insufficient permissions' });
+    }
+    next();
+  };
+};
+
+// Check admin permissions
+const adminPermission = (permissions = []) => {
+  return async (req, res, next) => {
+    try {
+      const Admin = require('../../models/admin/Admin');
+      const admin = await Admin.findById(req.admin.id);
+
+      if (!admin) {
+        return res.status(404).json({ msg: 'Admin not found' });
+      }
+
+      for (const permission of permissions) {
+        if (!admin.permissions.get(permission)) {
+          return res.status(403).json({ msg: `Access denied: Missing permission - ${permission}` });
+        }
+      }
+
+      next();
+    } catch (err) {
+      console.error(err.message);
+      res.status(500).send('Server Error');
+    }
+  };
+};
+
+module.exports = { adminAuth, adminRole, adminPermission };
+
+
+================================================================================
+END OF BACKEND CODE
+================================================================================

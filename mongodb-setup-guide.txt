@@ -1,0 +1,60 @@
+# MongoDB Atlas Account Setup - Automated Guide
+
+## Step 1: Create MongoDB Atlas Account
+1. Open your web browser
+2. Navigate to: https://www.mongodb.com/atlas
+3. Click "Try Free" button
+4. Choose your signup method:
+   - Email & Password: Fill in required fields
+   - Google Sign-in: Click "Sign in with Google"
+   - GitHub Sign-in: Click "Sign in with GitHub"
+
+## Step 2: Email Verification (if using email)
+1. Check your email inbox
+2. Look for email from MongoDB
+3. Click the verification link
+4. Return to MongoDB Atlas website
+
+## Step 3: Create Your First Cluster
+1. Click "Build a Database" 
+2. Select "FREE" tier (M0 Sandbox)
+3. Choose AWS as provider (recommended)
+4. Select region closest to you:
+   - US East (N. Virginia) - for East Coast US
+   - US West (Oregon) - for West Coast US  
+   - Europe (Ireland) - for Europe
+   - Asia Pacific (Singapore) - for Asia
+5. Click "Create Cluster"
+
+## Step 4: Set Up Database User
+1. Wait for cluster to deploy (2-3 minutes)
+2. Click "Database Access" in left sidebar
+3. Click "Add New Database User"
+4. Authentication Method: Password
+5. Username: movieapp_user
+6. Password: Generate a strong password (at least 12 characters)
+7. Built-in Role: Read and write to any database
+8. Click "Add User"
+
+## Step 5: Configure Network Access
+1. Click "Network Access" in left sidebar
+2. Click "Add IP Address"
+3. Click "ALLOW ACCESS FROM ANYWHERE" (0.0.0.0/0)
+4. Add Description: Development Access
+5. Click "Confirm"
+
+## Step 6: Get Connection String
+1. Click "Database" in left sidebar
+2. Click "Connect" button next to your cluster
+3. Choose "Connect your application"
+4. Driver: Node.js
+5. Version: 4.0 or later
+6. Copy the connection string
+
+## Step 7: Update Your .env File
+Replace the current MONGO_URI with your new connection string:
+MONGO_URI=mongodb+srv://movieapp_user:YOUR_PASSWORD@cluster0.xxxxx.mongodb.net/movieapp?retryWrites=true&w=majority
+
+Remember to:
+- Replace YOUR_PASSWORD with the actual password you created
+- Keep your .env file secure and never share it

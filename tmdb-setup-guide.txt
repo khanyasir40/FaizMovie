@@ -1,0 +1,37 @@
+# TMDB API Setup Guide
+
+## Step 1: Create TMDB Account
+1. Go to: https://www.themoviedb.org/
+2. Click "Join TMDb" in top right corner
+3. Fill in registration form:
+   - Username: Choose unique username
+   - Password: Strong password
+   - Email: Valid email address
+4. Check your email for verification link
+5. Click verification link to activate account
+
+## Step 2: Request API Key
+1. Log in to your TMDB account
+2. Go to: https://www.themoviedb.org/settings/api
+3. Click "Create" under "API Read Access Token (v4 auth)"
+4. Fill in application details:
+   - Application Name: Movie Recommendation App
+   - Application URL: http://localhost:3000
+   - Application Summary: Movie recommendation application for learning
+5. Click "Submit"
+6. Copy your API key (starts with "eyJ...")
+
+## Step 3: Update Your .env File
+Add this line to your .env file:
+TMDB_API_KEY=your_actual_api_key_here
+
+## Testing Your API Key
+You can test if your API key works by visiting:
+https://api.themoviedb.org/3/movie/popular?api_key=YOUR_API_KEY
+
+Replace YOUR_API_KEY with your actual key. You should see JSON data with popular movies.
+
+## API Usage Guidelines
+- Free tier: 1,000 requests per day
+- Rate limit: 40 requests per 10 seconds
+- Perfect for development and small applications
