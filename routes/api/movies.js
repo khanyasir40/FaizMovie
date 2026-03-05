@@ -9,6 +9,54 @@ const Movie = require('../../models/Movie');
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
 
+// Helper function to filter movies by director and cast in parallel
+const filterByDirectorAndCast = async (results, director, cast) => {
+  if (!(director || cast) || !results || !results.length) return results;
+
+  try {
+    const personPromises = [];
+    if (director) {
+      personPromises.push(axios.get(`${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`)
+        .then(res => res.data.results[0]?.id).catch(() => null));
+    } else personPromises.push(Promise.resolve(null));
+
+    if (cast) {
+      personPromises.push(axios.get(`${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`)
+        .then(res => res.data.results[0]?.id).catch(() => null));
+    } else personPromises.push(Promise.resolve(null));
+
+    const [directorId, castId] = await Promise.all(personPromises);
+
+    if ((director && !directorId) || (cast && !castId)) return [];
+
+    const filterPromises = results.map(async (movie) => {
+      try {
+        const movieDetails = await axios.get(
+          `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`,
+          { timeout: 5000 }
+        );
+
+        let match = true;
+        if (directorId) {
+          match = match && movieDetails.data.credits?.crew?.some(p => p.id === directorId && p.job === 'Director');
+        }
+        if (castId) {
+          match = match && movieDetails.data.credits?.cast?.some(p => p.id === castId);
+        }
+        return match ? movie : null;
+      } catch (err) {
+        return movie; // Keep on error
+      }
+    });
+
+    const filteredResults = await Promise.all(filterPromises);
+    return filteredResults.filter(m => m !== null);
+  } catch (err) {
+    console.error('Filtering helper error:', err.message);
+    return results;
+  }
+};
+
 // Mock data for when TMDB API is not available
 const mockMovies = [
   {
@@ -267,98 +315,8 @@ router.get('/popular', async (req, res) => {
       });
     }, 3, 1000);
 
-    // If director or cast filters are applied, we need to filter the results further
-    let results = response.data.results || [];
-
-    // Handle director filter
-    if (director) {
-      try {
-        // Search for the director to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const directorId = personResponse.data.results[0].id;
-
-          // Filter movies by this director
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if director is in the crew
-              if (movieDetails.data.credits && movieDetails.data.credits.crew) {
-                const isDirectedBy = movieDetails.data.credits.crew.some(
-                  person => person.id === directorId && person.job === 'Director'
-                );
-
-                if (isDirectedBy) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for director:', personErr.message);
-      }
-    }
-
-    // Handle cast filter
-    if (cast) {
-      try {
-        // Search for the cast member to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const castId = personResponse.data.results[0].id;
-
-          // Filter movies by this cast member
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if cast member is in the cast
-              if (movieDetails.data.credits && movieDetails.data.credits.cast) {
-                const isCastIn = movieDetails.data.credits.cast.some(
-                  person => person.id === castId
-                );
-
-                if (isCastIn) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for cast member:', personErr.message);
-      }
-    }
+    // Filter by Director or Cast (using helper)
+    let results = await filterByDirectorAndCast(response.data.results || [], director, cast);
 
     // Return the filtered results
     res.json({
@@ -445,98 +403,8 @@ router.get('/top_rated', async (req, res) => {
       });
     }, 3, 1000);
 
-    // If director or cast filters are applied, we need to filter the results further
-    let results = response.data.results || [];
-
-    // Handle director filter
-    if (director) {
-      try {
-        // Search for the director to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const directorId = personResponse.data.results[0].id;
-
-          // Filter movies by this director
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if director is in the crew
-              if (movieDetails.data.credits && movieDetails.data.credits.crew) {
-                const isDirectedBy = movieDetails.data.credits.crew.some(
-                  person => person.id === directorId && person.job === 'Director'
-                );
-
-                if (isDirectedBy) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for director:', personErr.message);
-      }
-    }
-
-    // Handle cast filter
-    if (cast) {
-      try {
-        // Search for the cast member to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const castId = personResponse.data.results[0].id;
-
-          // Filter movies by this cast member
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if cast member is in the cast
-              if (movieDetails.data.credits && movieDetails.data.credits.cast) {
-                const isCastIn = movieDetails.data.credits.cast.some(
-                  person => person.id === castId
-                );
-
-                if (isCastIn) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for cast member:', personErr.message);
-      }
-    }
+    // Filter by Director or Cast (using helper)
+    let results = await filterByDirectorAndCast(response.data.results || [], director, cast);
 
     // Return the filtered results
     res.json({
@@ -623,98 +491,8 @@ router.get('/upcoming', async (req, res) => {
       });
     }, 3, 1000);
 
-    // If director or cast filters are applied, we need to filter the results further
-    let results = response.data.results || [];
-
-    // Handle director filter
-    if (director) {
-      try {
-        // Search for the director to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const directorId = personResponse.data.results[0].id;
-
-          // Filter movies by this director
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if director is in the crew
-              if (movieDetails.data.credits && movieDetails.data.credits.crew) {
-                const isDirectedBy = movieDetails.data.credits.crew.some(
-                  person => person.id === directorId && person.job === 'Director'
-                );
-
-                if (isDirectedBy) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for director:', personErr.message);
-      }
-    }
-
-    // Handle cast filter
-    if (cast) {
-      try {
-        // Search for the cast member to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const castId = personResponse.data.results[0].id;
-
-          // Filter movies by this cast member
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if cast member is in the cast
-              if (movieDetails.data.credits && movieDetails.data.credits.cast) {
-                const isCastIn = movieDetails.data.credits.cast.some(
-                  person => person.id === castId
-                );
-
-                if (isCastIn) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for cast member:', personErr.message);
-      }
-    }
+    // Filter by Director or Cast (using helper)
+    let results = await filterByDirectorAndCast(response.data.results || [], director, cast);
 
     // Return the filtered results
     res.json({
@@ -778,97 +556,8 @@ router.get('/trending', async (req, res) => {
 
     const results = await getCachedMoviesFromAPI(`/trending/movie/week${queryParams}`, cacheKey) || [];
 
-    // If director or cast filters are applied, we need to filter the results further
-
-    // Handle director filter
-    if (director) {
-      try {
-        // Search for the director to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const directorId = personResponse.data.results[0].id;
-
-          // Filter movies by this director
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if director is in the crew
-              if (movieDetails.data.credits && movieDetails.data.credits.crew) {
-                const isDirectedBy = movieDetails.data.credits.crew.some(
-                  person => person.id === directorId && person.job === 'Director'
-                );
-
-                if (isDirectedBy) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for director:', personErr.message);
-      }
-    }
-
-    // Handle cast filter
-    if (cast) {
-      try {
-        // Search for the cast member to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const castId = personResponse.data.results[0].id;
-
-          // Filter movies by this cast member
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if cast member is in the cast
-              if (movieDetails.data.credits && movieDetails.data.credits.cast) {
-                const isCastIn = movieDetails.data.credits.cast.some(
-                  person => person.id === castId
-                );
-
-                if (isCastIn) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for cast member:', personErr.message);
-      }
-    }
+    // Filter by Director or Cast (using helper)
+    results = await filterByDirectorAndCast(results, director, cast);
 
     // Return the filtered results
     res.json({
@@ -887,8 +576,8 @@ router.get('/trending', async (req, res) => {
 // @desc    Search movies by title
 // @access  Public
 router.get('/search', async (req, res) => {
-  const { query, page = 1, year, rating, language, region, director, cast } = req.query;
-  console.log('Search route parameters:', { query, page, year, rating, language, region, director, cast });
+  const { query, page = 1, year, rating, language, region, director, cast, genre } = req.query;
+  console.log('Search route parameters:', { query, page, year, rating, language, region, director, cast, genre });
 
   if (!query) {
     return res.status(400).json({ msg: 'Query parameter is required' });
@@ -911,6 +600,13 @@ router.get('/search', async (req, res) => {
       if (rating) {
         filteredMovies = filteredMovies.filter(movie =>
           movie.vote_average >= parseFloat(rating)
+        );
+      }
+
+      if (genre) {
+        // Mock genre filtering (using genres array in mock data)
+        filteredMovies = filteredMovies.filter(movie =>
+          movie.genres && movie.genres.some(g => g.toLowerCase() === genre.toLowerCase())
         );
       }
 
@@ -977,98 +673,17 @@ router.get('/search', async (req, res) => {
       });
     }, 3, 1000);
 
-    // If director or cast filters are applied, we need to filter the results further
+    // Handle filters: Genre, Director, Cast
     let results = response.data.results || [];
 
-    // Handle director filter
-    if (director) {
-      try {
-        // Search for the director to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const directorId = personResponse.data.results[0].id;
-
-          // Filter movies by this director
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if director is in the crew
-              if (movieDetails.data.credits && movieDetails.data.credits.crew) {
-                const isDirectedBy = movieDetails.data.credits.crew.some(
-                  person => person.id === directorId && person.job === 'Director'
-                );
-
-                if (isDirectedBy) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for director:', personErr.message);
-      }
+    // 1. Filter by Genre (locally, as TMDB search/movie doesn't support with_genres)
+    if (genre) {
+      const genreId = parseInt(genre);
+      results = results.filter(movie => movie.genre_ids && movie.genre_ids.includes(genreId));
     }
 
-    // Handle cast filter
-    if (cast) {
-      try {
-        // Search for the cast member to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const castId = personResponse.data.results[0].id;
-
-          // Filter movies by this cast member
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if cast member is in the cast
-              if (movieDetails.data.credits && movieDetails.data.credits.cast) {
-                const isCastIn = movieDetails.data.credits.cast.some(
-                  person => person.id === castId
-                );
-
-                if (isCastIn) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for cast member:', personErr.message);
-      }
-    }
+    // 2. Filter by Director or Cast (using helper)
+    results = await filterByDirectorAndCast(results, director, cast);
 
     // Return the filtered results
     res.json({
@@ -1274,98 +889,8 @@ router.get('/genre/:id', async (req, res) => {
       });
     }, 3, 1000);
 
-    // If director or cast filters are applied, we need to filter the results further
-    let results = response.data.results || [];
-
-    // Handle director filter
-    if (director) {
-      try {
-        // Search for the director to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const directorId = personResponse.data.results[0].id;
-
-          // Filter movies by this director
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if director is in the crew
-              if (movieDetails.data.credits && movieDetails.data.credits.crew) {
-                const isDirectedBy = movieDetails.data.credits.crew.some(
-                  person => person.id === directorId && person.job === 'Director'
-                );
-
-                if (isDirectedBy) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for director:', personErr.message);
-      }
-    }
-
-    // Handle cast filter
-    if (cast) {
-      try {
-        // Search for the cast member to get their ID
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`
-        );
-
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const castId = personResponse.data.results[0].id;
-
-          // Filter movies by this cast member
-          const filteredResults = [];
-          for (const movie of results) {
-            try {
-              // Get movie details with credits
-              const movieDetails = await axios.get(
-                `${TMDB_BASE_URL}/movie/${movie.id}?api_key=${TMDB_API_KEY}&append_to_response=credits`
-              );
-
-              // Check if cast member is in the cast
-              if (movieDetails.data.credits && movieDetails.data.credits.cast) {
-                const isCastIn = movieDetails.data.credits.cast.some(
-                  person => person.id === castId
-                );
-
-                if (isCastIn) {
-                  filteredResults.push(movie);
-                }
-              }
-            } catch (movieErr) {
-              console.error('Error fetching movie details:', movieErr.message);
-              // If we can't fetch details, keep the movie to avoid false negatives
-              filteredResults.push(movie);
-            }
-          }
-
-          results = filteredResults;
-        }
-      } catch (personErr) {
-        console.error('Error searching for cast member:', personErr.message);
-      }
-    }
+    // Filter by Director or Cast (using helper)
+    let results = await filterByDirectorAndCast(response.data.results || [], director, cast);
 
     // Return the filtered results
     res.json({
@@ -1392,9 +917,9 @@ router.get('/genre/:id', async (req, res) => {
 // @desc    Discover movies with various filters
 // @access  Public
 router.get('/discover', async (req, res) => {
-  const { page = 1, year, rating, language, director, cast, genre, query, region } = req.query;
+  const { page = 1, year, rating, language, director, cast, genre, query, region, category } = req.query;
 
-  console.log('Discover route parameters:', { page, year, rating, language, director, cast, genre, query, region });
+  console.log('Discover route parameters:', { page, year, rating, language, director, cast, genre, query, region, category });
 
   try {
     if (!TMDB_API_KEY || TMDB_API_KEY === 'your_tmdb_api_key_here') {
@@ -1413,6 +938,12 @@ router.get('/discover', async (req, res) => {
         );
       }
 
+      if (genre) {
+        filteredMovies = filteredMovies.filter(movie =>
+          movie.genres && movie.genres.some(g => g.toLowerCase() === genre.toLowerCase())
+        );
+      }
+
       if (query) {
         filteredMovies = filteredMovies.filter(movie =>
           movie.title.toLowerCase().includes(query.toLowerCase()) ||
@@ -1420,9 +951,11 @@ router.get('/discover', async (req, res) => {
         );
       }
 
-      if (region) {
-        // In mock data, we don't have region, so this is just for demonstration
-        console.log('Region filter applied:', region);
+      // Mock sorting for category
+      if (category === 'top_rated') {
+        filteredMovies.sort((a, b) => b.vote_average - a.vote_average);
+      } else if (category === 'popular') {
+        // Mocking popularity by order
       }
 
       // Mock pagination
@@ -1444,94 +977,53 @@ router.get('/discover', async (req, res) => {
     // Exclude adult content
     discoverUrl += '&include_adult=false';
 
-    // Handle language filter
-    // If region is India (IN), automatically set language to Hindi (hi)
+    // Handle Sorting/Category
+    if (category === 'top_rated') {
+      discoverUrl += '&sort_by=vote_average.desc&vote_count.gte=1000'; // Add vote_count floor for top_rated quality
+    } else if (category === 'popular') {
+      discoverUrl += '&sort_by=popularity.desc';
+    } else {
+      discoverUrl += '&sort_by=popularity.desc'; // Default
+    }
+
+    // Handle language/region
     if (region === 'IN') {
       discoverUrl += '&with_original_language=hi';
-      console.log('Setting language to Hindi for Bollywood');
     } else if (language) {
       discoverUrl += `&with_original_language=${language}`;
     } else if (region) {
-      // When a specific region is selected but no language, filter by region only
-      // This will show movies from that region in any language
-      console.log('Filtering by region only:', region);
       discoverUrl += `&region=${region}`;
     } else {
-      // Exclude Chinese, Japanese, and Korean movies but allow Hindi (Bollywood)
-      // When no specific language is selected, include both en and hi
       discoverUrl += '&without_original_language=zh|ja|ko&with_original_language=en|hi';
     }
 
-    if (year) {
-      discoverUrl += `&year=${year}`;
-    }
+    if (year) discoverUrl += `&year=${year}`;
+    if (rating) discoverUrl += `&vote_average.gte=${rating}`;
+    if (genre) discoverUrl += `&with_genres=${genre}`;
 
-    if (rating) {
-      discoverUrl += `&vote_average.gte=${rating}`;
-    }
-
-    if (genre) {
-      discoverUrl += `&with_genres=${genre}`;
-    }
-
-    if (query) {
-      discoverUrl += `&query=${encodeURIComponent(query)}`;
-    }
+    // Discover doesn't use query natively, but if it comes through we'll log it
+    // Search is done via the /search route
 
     console.log('TMDB API request URL:', discoverUrl);
 
-    // Handle director filter by using the with_crew parameter
-    if (director) {
-      // First, we need to find the person ID for the director
-      try {
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`
-        );
+    // Handle director/cast in parallel
+    const personPromises = [];
+    if (director) personPromises.push(axios.get(`${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(director)}`).then(r => r.data.results[0]?.id));
+    else personPromises.push(Promise.resolve(null));
 
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const directorId = personResponse.data.results[0].id;
-          discoverUrl += `&with_crew=${directorId}`;
-        }
-      } catch (personErr) {
-        console.error('Error searching for director:', personErr.message);
-      }
-    }
+    if (cast) personPromises.push(axios.get(`${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`).then(r => r.data.results[0]?.id));
+    else personPromises.push(Promise.resolve(null));
 
-    // Handle cast filter by using the with_cast parameter
-    if (cast) {
-      // First, we need to find the person ID for the cast member
-      try {
-        const personResponse = await axios.get(
-          `${TMDB_BASE_URL}/search/person?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(cast)}`
-        );
+    const [directorId, castId] = await Promise.all(personPromises);
 
-        if (personResponse.data && personResponse.data.results && personResponse.data.results.length > 0) {
-          // Get the first result (most relevant)
-          const castId = personResponse.data.results[0].id;
-          discoverUrl += `&with_cast=${castId}`;
-        }
-      } catch (personErr) {
-        console.error('Error searching for cast member:', personErr.message);
-      }
-    }
+    if (directorId) discoverUrl += `&with_crew=${directorId}`;
+    if (castId) discoverUrl += `&with_cast=${castId}`;
 
     const response = await axios.get(discoverUrl);
-
     res.json(response.data);
   } catch (err) {
-    console.error(err.message);
-    // Mock pagination for fallback
-    const pageSize = 24;
-    const startIndex = (page - 1) * pageSize;
-    const paginatedMovies = mockMovies.slice(startIndex, startIndex + pageSize);
-
-    res.json({
-      results: paginatedMovies,
-      page: parseInt(page),
-      total_pages: Math.ceil(mockMovies.length / pageSize),
-      total_results: mockMovies.length
-    });
+    console.error('Discover error:', err.message);
+    res.status(500).json({ msg: 'Error performing discover' });
   }
 });
 
